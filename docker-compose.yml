@@ -1,0 +1,140 @@
+# Local dev stack: Airflow 3 (LocalExecutor) + Postgres metadata DB + DuckDB.
+#
+#   docker compose up -d --build        # start Airflow → http://localhost:8080
+#   docker compose run --rm duckdb      # open a DuckDB SQL shell on data/warehouse.duckdb
+#   docker compose down                 # stop (add -v to also wipe Airflow's metadata DB)
+
+# Settings shared by every Airflow service. The "&airflow-common" anchor lets the
+# services below reuse this block with "<<: *airflow-common" instead of repeating it.
+x-airflow-common: &airflow-common
+  image: stats-pipeline-airflow:local       # built once by airflow-init below, reused by the rest
+  env_file: .env                            # puts secrets (start.gg token, AWS, Snowflake) in the env of tasks
+  environment: &airflow-common-env
+    # LocalExecutor runs tasks as subprocesses of the scheduler. That's enough for one machine,
+    # and we skip the Redis + Celery workers the official example uses.
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}             # encrypts Connection passwords in the DB
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # In Airflow 3, tasks don't touch the metadata DB directly. They call the API server's
+    # "execution API", authenticated with JWTs, and every component must sign them with the same secret.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set AIRFLOW_JWT_SECRET in .env}
+    # Dev only: the default SimpleAuthManager treats every visitor as admin (no login page).
+    # Safe here because the UI port below is bound to 127.0.0.1.
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    # Scan dags/ for new files every 30s instead of the default 5 min. Faster feedback while learning.
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Project settings, read by DAG code.
+    PYTHONPATH: /opt/airflow                # so DAGs can "import include.<module>"
+    DUCKDB_PATH: /opt/airflow/data/warehouse.duckdb
+    LOCAL_RAW_DIR: /opt/airflow/data/raw    # local stand-in for the S3 raw-JSON bucket
+  volumes:
+    # Bind mounts: edit on Windows and the containers see the change at once. No rebuild needed.
+    - ./dags:/opt/airflow/dags
+    - ./include:/opt/airflow/include
+    - ./data:/opt/airflow/data
+    - ./logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  # Airflow's own metadata DB (DAG runs, task states, connections). It holds no pipeline data.
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db:/var/lib/postgresql/data   # named volume: survives "down", wiped by "down -v"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # One-shot job: creates or upgrades the metadata DB schema, then exits.
+  # The other Airflow services wait for it to finish successfully.
+  airflow-init:
+    <<: *airflow-common
+    # Only this service builds the image (Dockerfile = official image + requirements.txt).
+    # If every service had "build", compose would build the same image 4 times in parallel and they'd collide.
+    build: .
+    command: db migrate
+    restart: "no"
+
+  # Web UI + REST API + the execution API that running tasks report to.
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Decides what should run when. With LocalExecutor it also runs the tasks.
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Parses the files in dags/ and stores the DAG structure. Since Airflow 3 this is a separate process from the scheduler.
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # (No triggerer service: it only matters for deferrable operators, which this project doesn't use yet.)
+
+  # DuckDB is an embedded database: a single file opened by whichever process needs it,
+  # not a server. So it gets no long-running service. This is an on-demand SQL shell for poking at it.
+  #   docker compose run --rm duckdb
+  # Caveat: a DuckDB file allows only one process to write at a time. Close this shell
+  # before triggering DAGs that write, or they will fail with a lock error.
+  duckdb:
+    image: duckdb/duckdb:2.0.1                # keep in sync with duckdb in requirements.txt (same file format)
+    profiles: ["tools"]                       # not started by "docker compose up"
+    volumes:
+      - ./data:/data
+    working_dir: /data
+    stdin_open: true
+    tty: true
+    command: ["/duckdb", "/data/warehouse.duckdb"]   # the image has no entrypoint; its binary is /duckdb
+
+volumes:
+  postgres-db:

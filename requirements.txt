@@ -1,0 +1,5 @@
+# Extra packages installed into the Airflow image (see Dockerfile).
+# After editing this file, rebuild with: docker compose up -d --build
+
+# Keep in sync with the duckdb/duckdb image tag in docker-compose.yml.
+duckdb==2.0.1

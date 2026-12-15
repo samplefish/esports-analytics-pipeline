@@ -1,0 +1,10 @@
+# Keep the image build context small, and keep secrets and data out of image layers.
+# The folders below reach the containers through bind mounts, not COPY.
+.env
+.git
+data/
+logs/
+dags/
+include/
+dbt/
+**/__pycache__
