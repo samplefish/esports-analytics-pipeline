@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListOnlyTheRawPrefix",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::startgg-raw",
+      "Condition": { "StringLike": { "s3:prefix": ["raw/*"] } }
+    },
+    {
+      "Sid": "ReadWriteDeleteRawObjects",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::startgg-raw/raw/*"
+    }
+  ]
+}

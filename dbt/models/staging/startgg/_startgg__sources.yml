@@ -1,0 +1,23 @@
+# Sources = tables dbt reads but doesn't build. These are loaded by the startgg_raw_to_s3
+# Airflow DAG (COPY INTO from the volume). Declaring them lets models say
+# {{ source('startgg', 'startgg_sets') }} instead of a hard-coded name, and puts the raw
+# tables in dbt's lineage graph.
+
+version: 2
+
+sources:
+  - name: startgg
+    description: Raw start.gg API responses, one row per JSON file, whole document in `data` (VARIANT).
+    database: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"   # Unity Catalog calls this level the catalog
+    schema: "{{ env_var('DATABRICKS_SCHEMA', 'raw') }}"
+    tables:
+      - name: startgg_tournaments
+        description: One row per tournament.json. `data.data` is the tournament, with all its events (every game).
+      - name: startgg_entrants
+        description: One row per event's entrants.json. `data.data` is an array of entrants with their participants/players.
+      - name: startgg_sets
+        description: One row per event's sets.json. `data.data` is an array of sets (matches) with two slots each.
+      - name: startgg_phases
+        description: >
+          One row per event's phases.json (phases -> groups -> standings). Not modelled yet:
+          it matters for CUSTOM_SCHEDULE events (races, mogis) that have no sets, not for Smash singles.

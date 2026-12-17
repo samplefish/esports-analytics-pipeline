@@ -1,0 +1,51 @@
+# dbt project: raw start.gg JSON in Databricks -> clean staging tables -> marts (rankings, head-to-head, Elo).
+#
+# Layers (each folder under models/ gets its own schema in the `workspace` catalog):
+#   staging/      stg_*  one model per entity, JSON flattened into typed columns. Views.
+#   intermediate/ int_*  business rules: which events and sets count. Views.
+#   marts/        fct_*  what Tableau/Sheets read. Tables (computed once per build).
+#
+# Run from the Airflow containers:
+#   docker compose exec airflow-scheduler /opt/dbt-venv/bin/dbt build --project-dir /opt/airflow/dbt
+
+name: stats_pipeline
+version: "1.0.0"
+profile: stats_pipeline          # the entry in profiles.yml to use
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+function-paths: ["functions"]    # user-defined functions (dbt 1.11+), created in Databricks like models
+clean-targets: ["target", "dbt_packages"]
+
+# Settings models read with var('name'). Override per run without editing files, e.g.
+#   dbt build --vars '{ranking_min_sets: 5}'
+vars:
+  # Which events count. 1386 = Smash Ultimate; event type 1 = singles (2 = teams).
+  startgg_videogame_id: 1386
+  startgg_singles_event_type: 1
+  # Elo: everyone starts at 1500. New players move faster (higher K) so their rating
+  # catches up with their real level quickly, then settle once they have a track record.
+  elo_initial_rating: 1500
+  elo_k_new: 40
+  elo_k_established: 20
+  elo_new_player_sets: 20        # sets played before a player counts as established
+  # Ranking eligibility: a 3-0 newcomer shouldn't top the list over someone with 200 sets.
+  ranking_min_sets: 10
+  ranking_min_events: 2
+
+models:
+  stats_pipeline:
+    staging:
+      +schema: staging
+      +materialized: view        # cheap to rebuild; always reflects the latest raw load
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table       # queried often by BI tools, so store the result
+
+functions:
+  stats_pipeline:
+    +schema: marts

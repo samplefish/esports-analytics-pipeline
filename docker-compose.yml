@@ -27,14 +27,35 @@ x-airflow-common: &airflow-common
     # Scan dags/ for new files every 30s instead of the default 5 min. Faster feedback while learning.
     AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Airflow connections can be defined as AIRFLOW_CONN_<ID> env vars instead of in the UI.
+    # This "aws_default" connection carries no keys, so boto3 falls back to its standard
+    # lookup and finds AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_DEFAULT_REGION from .env.
+    AIRFLOW_CONN_AWS_DEFAULT: '{"conn_type": "aws"}'
+    # "databricks_default", built from .env by compose's ${...} substitution. One definition
+    # covers both sign-in options in .env, because only one of them is filled in:
+    #   token:             login is empty, so the provider treats password as a personal access token
+    #   service principal: login = client ID, password = client secret; service_principal_oauth applies
+    # http_path names the SQL warehouse that SQL tasks run on.
+    # >- joins these lines with spaces into one JSON string.
+    AIRFLOW_CONN_DATABRICKS_DEFAULT: >-
+      {"conn_type": "databricks", "host": "${DATABRICKS_HOST:-}",
+      "login": "${DATABRICKS_CLIENT_ID:-}",
+      "password": "${DATABRICKS_TOKEN:-}${DATABRICKS_CLIENT_SECRET:-}",
+      "extra": {"http_path": "/sql/1.0/warehouses/${DATABRICKS_WAREHOUSE_ID:-}",
+      "service_principal_oauth": true}}
     # Project settings, read by DAG code.
     PYTHONPATH: /opt/airflow                # so DAGs can "import include.<module>"
     DUCKDB_PATH: /opt/airflow/data/warehouse.duckdb
     LOCAL_RAW_DIR: /opt/airflow/data/raw    # local stand-in for the S3 raw-JSON bucket
+    # dbt looks for profiles.yml here instead of ~/.dbt. The profile holds no secrets
+    # itself; it reads the DATABRICKS_* values from the environment.
+    DBT_PROFILES_DIR: /opt/airflow/dbt
+    DBT_PROJECT_DIR: /opt/airflow/dbt
   volumes:
     # Bind mounts: edit on Windows and the containers see the change at once. No rebuild needed.
     - ./dags:/opt/airflow/dags
     - ./include:/opt/airflow/include
+    - ./dbt:/opt/airflow/dbt
     - ./data:/opt/airflow/data
     - ./logs:/opt/airflow/logs
   user: "${AIRFLOW_UID:-50000}:0"
@@ -66,7 +87,16 @@ services:
     # Only this service builds the image (Dockerfile = official image + requirements.txt).
     # If every service had "build", compose would build the same image 4 times in parallel and they'd collide.
     build: .
-    command: db migrate
+    # Also creates the pools the DAGs use (pools can't be set through env vars, and a task in a
+    # pool that doesn't exist never starts). "pools set" updates an existing pool, so it's re-run safe.
+    #   databricks_raw, 1 slot: the raw-table load and dbt build take turns, so dbt never reads
+    #   a day that is halfway through being reloaded (see dags/dbt_build.py).
+    command:
+      - bash
+      - -c
+      - >-
+        airflow db migrate &&
+        airflow pools set databricks_raw 1 "Raw-table loads and dbt build take turns"
     restart: "no"
 
   # Web UI + REST API + the execution API that running tasks report to.
@@ -91,6 +121,10 @@ services:
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
+    # dbt docs site, only while you run `dbt docs serve --port 8081` in this container (see README).
+    # Bound to 127.0.0.1 like the UI, so only this machine can open it.
+    ports:
+      - "127.0.0.1:8081:8081"
     healthcheck:
       test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
       interval: 30s

@@ -3,3 +3,10 @@
 
 # Keep in sync with the duckdb/duckdb image tag in docker-compose.yml.
 duckdb==2.0.1
+
+# Databricks hooks/operators (DatabricksSqlHook etc.). 7.26.0 is the version Airflow 3.4.1's
+# official constraints file pins, i.e. the one the Airflow team tested with this release.
+apache-airflow-providers-databricks==7.26.0
+# Official Databricks Python client. Used for the Files API (uploading into a volume),
+# which the Airflow provider doesn't cover. It handles token and OAuth sign-in the same way.
+databricks-sdk==0.176.0

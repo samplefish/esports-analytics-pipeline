@@ -1,0 +1,36 @@
+version: 2
+
+models:
+  - name: fct_elo_history
+    description: >
+      One row per player per rated set, with Elo before/after. Elo settings come from the
+      elo_* vars in dbt_project.yml; ratings are recomputed from scratch on every build.
+    columns:
+      - name: elo_history_id
+        description: set_id-player_id
+        tests: [unique, not_null]
+      - name: rating_after
+        tests: [not_null]
+      - name: player_set_number
+        description: 1 for a player's first rated set, 2 for the second, and so on.
+
+  - name: fct_head_to_head
+    description: Set and game record for every pair of players who have met, in both directions.
+    columns:
+      - name: head_to_head_id
+        description: player_id-opponent_id
+        tests: [unique, not_null]
+      - name: sets_played
+        tests: [not_null]
+
+  - name: fct_player_rankings
+    description: >
+      One row per player with a rated set: current and peak Elo, record, placements and rank.
+      elo_rank is null for players below ranking_min_sets / ranking_min_events.
+    columns:
+      - name: player_id
+        tests: [unique, not_null]
+      - name: elo_rank
+        description: 1 = highest Elo among eligible players. Ties share a rank.
+      - name: is_ranked
+        tests: [not_null]

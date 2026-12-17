@@ -1,0 +1,53 @@
+version: 2
+
+models:
+  - name: int_singles_events
+    description: Completed singles events for the configured game (vars startgg_videogame_id / startgg_singles_event_type).
+    columns:
+      - name: event_id
+        tests: [unique, not_null]
+
+  - name: int_singles_sets
+    description: >
+      Played sets in counting events, with winner and loser as start.gg player ids.
+      Excludes DQs (-1 scores), byes, placeholder sets, unfinished sets and team entrants.
+    columns:
+      - name: set_id
+        tests: [unique, not_null]
+      - name: played_at
+        tests: [not_null]
+      - name: winner_player_id
+        tests: [not_null]
+      - name: loser_player_id
+        tests: [not_null]
+
+  - name: int_player_sets
+    description: int_singles_sets from each player's side, so two rows per set.
+    columns:
+      - name: player_id
+        tests: [not_null]
+
+# Unit tests (dbt 1.8+) check a model's logic on hand-written input rows, before it touches
+# real data. Here: a DQ is dropped, and slot 2 winning maps to the right winner/loser players.
+unit_tests:
+  - name: int_singles_sets_drops_dqs_and_maps_players
+    model: int_singles_sets
+    given:
+      - input: ref('stg_startgg__sets')
+        rows:
+          - {set_id: "s1", event_id: 10, is_completed: true, is_preview: false, slot_count: 2,
+             entrant_1_id: 101, entrant_2_id: 102, winner_entrant_id: 102,
+             entrant_1_score: 1, entrant_2_score: 3, completed_at: "2026-11-03 20:00:00"}
+          - {set_id: "s2-dq", event_id: 10, is_completed: true, is_preview: false, slot_count: 2,
+             entrant_1_id: 101, entrant_2_id: 102, winner_entrant_id: 101,
+             entrant_1_score: 0, entrant_2_score: -1, completed_at: "2026-11-03 21:00:00"}
+      - input: ref('int_singles_events')
+        rows:
+          - {event_id: 10, tournament_id: 1, event_start_at: "2026-11-03 18:00:00"}
+      - input: ref('stg_startgg__entrants')
+        rows:
+          - {entrant_id: 101, player_id: 1001, participant_count: 1}
+          - {entrant_id: 102, player_id: 1002, participant_count: 1}
+    expect:
+      rows:
+        - {set_id: "s1", winner_player_id: 1002, loser_player_id: 1001, winner_games: 3, loser_games: 1}

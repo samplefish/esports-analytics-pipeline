@@ -8,5 +8,12 @@ COPY requirements.txt /requirements.txt
 # Airflow itself to satisfy some other package (AIRFLOW_VERSION is set by the base image).
 RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" -r /requirements.txt
 
-# Later: dbt goes into its own virtualenv in this image (dbt and Airflow pin conflicting
-# versions of shared libraries), and DAGs call it at /opt/dbt-venv/bin/dbt.
+# dbt gets its own virtualenv: dbt and Airflow pin conflicting versions of shared libraries,
+# so installing both into one environment breaks one of them. Tasks and you call it as
+# /opt/dbt-venv/bin/dbt. /opt is root-owned, hence the brief switch to root to create the folder.
+ARG DBT_DATABRICKS_VERSION=1.13.1
+USER root
+RUN mkdir /opt/dbt-venv && chown airflow: /opt/dbt-venv
+USER airflow
+RUN python -m venv /opt/dbt-venv \
+ && /opt/dbt-venv/bin/pip install --no-cache-dir "dbt-databricks==${DBT_DATABRICKS_VERSION}"

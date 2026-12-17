@@ -1,0 +1,29 @@
+# How dbt connects to Databricks. No secrets in this file: every value comes from the
+# environment (the DATABRICKS_* entries in .env, which docker compose passes to the containers).
+# DBT_PROFILES_DIR in docker-compose.yml points dbt here instead of ~/.dbt.
+
+stats_pipeline:
+  # Pick the sign-in method the same way the Airflow connection does: a client ID in .env
+  # means a service principal, otherwise the personal access token.
+  target: "{{ 'service_principal' if env_var('DATABRICKS_CLIENT_ID', '') else 'dev' }}"
+
+  outputs:
+    dev:
+      type: databricks
+      host: "{{ env_var('DATABRICKS_HOST') | replace('https://', '') | trim('/') }}"   # dbt wants the bare hostname
+      http_path: "/sql/1.0/warehouses/{{ env_var('DATABRICKS_WAREHOUSE_ID') }}"      # the SQL warehouse that runs the queries
+      token: "{{ env_var('DATABRICKS_TOKEN', '') }}"
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"
+      schema: analytics          # fallback only: every model folder sets its own schema in dbt_project.yml
+      threads: 4                 # models built in parallel; the warehouse queues anything beyond its capacity
+
+    service_principal:
+      type: databricks
+      host: "{{ env_var('DATABRICKS_HOST') | replace('https://', '') | trim('/') }}"
+      http_path: "/sql/1.0/warehouses/{{ env_var('DATABRICKS_WAREHOUSE_ID') }}"
+      auth_type: oauth
+      client_id: "{{ env_var('DATABRICKS_CLIENT_ID', '') }}"
+      client_secret: "{{ env_var('DATABRICKS_CLIENT_SECRET', '') }}"
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'workspace') }}"
+      schema: analytics
+      threads: 4

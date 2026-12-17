@@ -1,0 +1,77 @@
+# Descriptions show up in `dbt docs`. Tests run with `dbt test` / `dbt build`:
+# `unique` + `not_null` on a primary key prove the model has the grain its first line claims.
+# `relationships` is a foreign-key check (every value exists in the other model).
+# `severity: warn` flags a problem without failing the build: used where start.gg's data,
+# not our code, is the likely cause.
+
+version: 2
+
+models:
+  - name: stg_startgg__tournaments
+    description: One row per tournament.
+    columns:
+      - name: tournament_id
+        tests: [unique, not_null]
+      - name: start_date_local
+        description: Start date in the tournament's own timezone (UTC date if the timezone is missing).
+
+  - name: stg_startgg__events
+    description: One row per event of a pulled tournament, every game included.
+    columns:
+      - name: event_id
+        tests: [unique, not_null]
+      - name: tournament_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_startgg__tournaments')
+                field: tournament_id
+
+  - name: stg_startgg__entrants
+    description: One row per entrant (registration) in a pulled event, with the player behind it.
+    columns:
+      - name: entrant_id
+        tests: [unique, not_null]
+      - name: event_id
+        tests:
+          - relationships:
+              arguments:
+                to: ref('stg_startgg__events')
+                field: event_id
+      - name: player_id
+        description: start.gg player id of the first participant. Stable across tournaments.
+        tests:
+          - not_null:
+              config:
+                severity: warn
+
+  - name: stg_startgg__players
+    description: One row per start.gg player, with their most recent gamer tag and sponsor.
+    columns:
+      - name: player_id
+        tests: [unique, not_null]
+      - name: gamer_tag
+        tests: [not_null]
+
+  - name: stg_startgg__sets
+    description: One row per set (match), both sides spread into entrant_1 / entrant_2 columns.
+    columns:
+      - name: set_id
+        tests: [unique, not_null]
+      - name: event_id
+        tests:
+          - relationships:
+              arguments:
+                to: ref('stg_startgg__events')
+                field: event_id
+      - name: set_state
+        tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 6, 7]
+                quote: false
+              config:
+                severity: warn
+      - name: entrant_1_score
+        description: Games won by slot 1. -1 = disqualified (set not played). Null = scores not reported.

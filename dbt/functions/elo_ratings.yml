@@ -1,0 +1,31 @@
+# A dbt "function" (dbt 1.11+): dbt runs CREATE OR REPLACE FUNCTION workspace.marts.elo_ratings
+# during `dbt build`, before any model that uses it. Models call it with
+# {{ function('elo_ratings') }}, which also tells dbt the model depends on it.
+# This one needs a SQL warehouse that allows Python functions; Databricks Free Edition's does.
+
+version: 2
+
+functions:
+  - name: elo_ratings
+    description: >
+      Runs Elo over a list of sets, oldest first, and returns every set with both players'
+      ratings before and after it. Call it once over all sets (it needs the full history).
+    arguments:
+      - name: sets
+        data_type: "ARRAY<STRUCT<played_at: TIMESTAMP, set_id: STRING, winner_id: BIGINT, loser_id: BIGINT>>"
+        description: Every rated set. Order doesn't matter; the function sorts by played_at, then set_id.
+      - name: initial_rating
+        data_type: DOUBLE
+      - name: k_new
+        data_type: DOUBLE
+        description: K-factor while a player has fewer than new_player_sets sets.
+      - name: k_established
+        data_type: DOUBLE
+      - name: new_player_sets
+        data_type: INT
+    returns:
+      data_type: >-
+        ARRAY<STRUCT<set_id: STRING, winner_id: BIGINT, loser_id: BIGINT,
+        winner_rating_before: DOUBLE, loser_rating_before: DOUBLE,
+        winner_rating_after: DOUBLE, loser_rating_after: DOUBLE,
+        winner_win_probability: DOUBLE, winner_set_number: INT, loser_set_number: INT>>
